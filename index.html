@@ -359,10 +359,12 @@ section{padding-block:var(--sp-8)}@media(min-width:768px){section{padding-block:
     <span class="eyebrow">お問い合わせ</span>
     <h2><span class="ph">まず、御社のExcelを</span><span class="ph">見せてください。</span></h2>
     <p class="lead" style="margin-inline:auto">「これ、システムにできる？」の一言からで大丈夫です。無理な案件は正直に「向いていません」とお伝えします。</p>
-    <!-- フォーム送信は 1) mimoria-forms Worker（KV保存）を優先し、失敗時（通信エラー・非2xx）のみ
-         2) formsubmit.co 経由で info@mimoria.jp へ送るフォールバックに切り替わります。
-         フォールバック経路について：初回送信時に formsubmit から有効化（activation）メールがその受信箱に届くので、運営側で一度だけリンクをクリックして有効化してください。
-         送信者への自動返信（_autoresponse）も、この一度きりの有効化の後から送られるようになります。 -->
+    <!-- フォーム送信は mimoria-forms Worker（https://mimoria-forms.burningbros.workers.dev/v1/form、KV保存）と
+         mimoria.jp /api/contact（Resend 経由で info@mimoria.jp へメール通知）の両方へ送ります。
+         Worker は KV 保存のみでメール通知がないため、通知のため /api/contact へも送る二重送信です。
+         どちらか一方が成功すれば送信成功とし、両方失敗した場合のみ mailto フォールバック
+         （入力内容を自動で入れたメール作成リンク）を表示します。
+         旧フォールバックの formsubmit.co は慢性的に 521 のため 2026-12-14 に廃止しました（ADVISOR LP の 2026-12-07 修正と同方式）。 -->
     <form class="inq" id="inquiry-form" novalidate>
       <div class="fld">
         <label for="f-company">会社名<span class="req">必須</span></label>
@@ -459,10 +461,6 @@ document.querySelectorAll('.reveal').forEach(el=>io.observe(el));
     if(document.getElementById('f-honey').value){show('送信しました。内容を確認のうえ、担当よりご連絡します。',true);form.reset();return;}
     if(!form.checkValidity()){show('必須項目（会社名・担当者名・メールアドレス）とプライバシーポリシーへの同意をご確認ください。',false);form.reportValidity();return;}
     var data={
-      _subject:'BURNING WORKS 相談（LPフォーム）',
-      _template:'table',
-      _replyto:document.getElementById('f-email').value.trim(),
-      _autoresponse:'BURNING WORKS へのご相談ありがとうございます。株式会社MIMORIA です。\n\nご相談フォームの送信を受け付けました。\n内容を確認のうえ、1営業日以内に担当よりご連絡いたします。\n次回のご連絡では、御社のExcel・帳票など現物を見せていただく「現物ヒアリング」の日程候補をお伺いします。\n\nお急ぎの場合は info@mimoria.jp へ直接ご連絡ください。\n※このメールは自動送信です。',
       '会社名':document.getElementById('f-company').value.trim(),
       '担当者名':document.getElementById('f-name').value.trim(),
       'メールアドレス':document.getElementById('f-email').value.trim(),
@@ -470,28 +468,61 @@ document.querySelectorAll('.reveal').forEach(el=>io.observe(el));
       '検討中のプラン':document.getElementById('f-plan').value,
       '相談内容':document.getElementById('f-message').value.trim()
     };
-    btn.disabled=true;btn.textContent='送信中…';
-    fetch('https://mimoria-forms.burningbros.workers.dev/v1/form',{
-      method:'POST',
-      headers:{'Content-Type':'application/json','Accept':'application/json'},
-      body:JSON.stringify({lp:'works',fields:data})
-    }).then(function(res){
-      if(!res.ok)throw new Error('HTTP '+res.status);
-    }).catch(function(){
-      return fetch('https://formsubmit.co/ajax/info@mimoria.jp',{
+    // 通知用メール本文（/api/contact の body は 2000 文字まで）
+    function contactBody(){
+      var body=[
+        '【BURNING WORKS LPフォーム経由】',
+        '■ 会社名: '+data['会社名'],
+        '■ 担当者名: '+data['担当者名'],
+        '■ メールアドレス: '+data['メールアドレス'],
+        '■ 電話番号: '+data['電話番号'],
+        '■ 検討中のプラン: '+data['検討中のプラン'],
+        '',
+        '■ 相談内容:',
+        data['相談内容']
+      ].join('\n');
+      if(body.length>1950)body=body.slice(0,1950)+'…（以下省略。全文は KV 保存分を参照）';
+      return body;
+    }
+    // 両方失敗した時の最終手段：入力内容を自動で入れたメール作成リンクを表示する
+    function showMailtoFallback(){
+      var href='mailto:info@mimoria.jp?subject='+encodeURIComponent('BURNING WORKS 相談')
+        +'&body='+encodeURIComponent(contactBody().replace('【BURNING WORKS LPフォーム経由】\n',''));
+      msg.className='msg err';
+      msg.innerHTML='';
+      msg.appendChild(document.createTextNode('送信に失敗しました。下のリンクからメールでお送りください（入力内容が自動で入ります）。'));
+      msg.appendChild(document.createElement('br'));
+      var a=document.createElement('a');
+      a.href=href;a.textContent='入力内容をメールで送る';
+      msg.appendChild(a);
+    }
+    function postWorker(){
+      return fetch('https://mimoria-forms.burningbros.workers.dev/v1/form',{
         method:'POST',
         headers:{'Content-Type':'application/json','Accept':'application/json'},
-        body:JSON.stringify(data)
+        body:JSON.stringify({lp:'works',fields:data})
       }).then(function(res){
         if(!res.ok)throw new Error('HTTP '+res.status);
-        return res.json();
       });
-    }).then(function(){
+    }
+    function postContact(){
+      return fetch('https://mimoria.jp/api/contact',{
+        method:'POST',
+        headers:{'Content-Type':'application/json','Accept':'application/json'},
+        body:JSON.stringify({company:data['会社名'],name:data['担当者名'],email:data['メールアドレス'],category:'その他',body:contactBody()})
+      }).then(function(res){
+        if(!res.ok)throw new Error('HTTP '+res.status);
+      });
+    }
+    btn.disabled=true;btn.textContent='送信中…';
+    // Worker（KV保存）と /api/contact（メール通知）の二重送信。
+    // どちらか一方が成功すれば送信成功とする。
+    Promise.allSettled([postWorker(),postContact()]).then(function(results){
+      var ok=results.some(function(r){return r.status==='fulfilled';});
+      if(!ok){showMailtoFallback();return;}
       if(window.gtag)gtag('event','inquiry_submit',{page_area:'burning-works'});
       show('送信しました。内容を確認のうえ、担当よりご連絡します。無理な案件は正直に「向いていません」とお伝えします。',true);
       form.reset();
-    }).catch(function(){
-      show('送信に失敗しました。お手数ですが、メール info@mimoria.jp へ直接ご連絡ください。',false);
     }).finally(function(){
       btn.disabled=false;btn.textContent='この内容で相談する';
     });
